@@ -547,6 +547,45 @@ try {
     assert((await privacy.locator('#payload-input').inputValue()) === '', 'blank latitude must not mint geo:0,40');
     return 'whitespace exact end to end; geo:0,40 blocked';
   });
+
+  await check('ordinary WiFi prose saves; batch ZIP redacts cross-row secrets', async () => {
+    const prose = 'WiFi: the lobby network is down';
+    await privacy.getByRole('button', { name: /Create/ }).click();
+    await privacy.locator('#payload-input').fill(prose);
+    await privacy.getByLabel('Project name').fill(prose);
+    await privacy.locator('.project-save button').click();
+    await privacy.waitForTimeout(400);
+    let stored = await privacy.evaluate(() => Object.values(localStorage).join('\n'));
+    assert(stored.includes(prose), 'ordinary WiFi prose must persist in draft/project/history');
+    const [backupDownload] = await Promise.all([
+      privacy.waitForEvent('download'),
+      privacy.getByRole('button', { name: /Export backup/ }).click(),
+    ]);
+    assert(readFileSync(await backupDownload.path(), 'utf8').includes(prose), 'backup keeps WiFi prose');
+    await privacy.reload({ waitUntil: 'networkidle' });
+    await privacy.getByText('What will you mint?').waitFor({ timeout: 15000 });
+    await privacy.waitForTimeout(400);
+    stored = await privacy.evaluate(() => Object.values(localStorage).join('\n'));
+    assert(stored.includes(prose), 'WiFi prose survives reload');
+    await privacy.getByRole('button', { name: /Batch/ }).click();
+    await privacy.locator('textarea[aria-label^="Batch values"]').fill(
+      `label,payload\nhome,"${WIFI_PAYLOAD}"\n${SECRET.toLowerCase()} sign,https://example.com/sign\nFront door,SKU-002`,
+    );
+    await privacy.getByRole('button', { name: /Mint all/ }).click();
+    await privacy.getByText(/3 decode-verified/).waitFor({ timeout: 20000 });
+    const [zipDownload] = await Promise.all([
+      privacy.waitForEvent('download'),
+      privacy.getByRole('button', { name: /Download ZIP/ }).click(),
+    ]);
+    const zip = await JSZip.loadAsync(readFileSync(await zipDownload.path()));
+    const names = Object.keys(zip.files);
+    const manifest = await zip.file('manifest.csv').async('string');
+    assert(!new RegExp(SECRET, 'i').test(names.join(' ')), `zip filenames leak secret: ${names}`);
+    assert(!new RegExp(SECRET, 'i').test(manifest), `manifest leaks secret: ${manifest}`);
+    assert(manifest.includes('[redacted Wi-Fi payload]'), 'manifest redacts wifi payload');
+    assert(manifest.includes('Front door') && manifest.includes('SKU-002'), 'manifest keeps nonsensitive rows');
+    return 'prose kept through save/backup/reload; ZIP names+manifest secret-free';
+  });
   await privacyContext.close();
 
   if (screenshotDir) {

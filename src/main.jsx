@@ -14,7 +14,7 @@ import './styles.css';
 import {
   BATCH_LIMIT, LABEL_SHEETS, assessContrast, batchFilename, buildSerialItems,
   buildTemplate, collectSensitiveValues, inspectPayload, isSensitivePayload,
-  parseBatchInput, redactForStorage, validateBarcode,
+  parseBatchInput, redactBatchExport, redactForStorage, validateBarcode,
 } from './lib/payloads.js';
 import { QUIET_ZONE_MODULES, createQrMatrix, integerRenderSize, qrToEps, qrToPdf, qrToSvg } from './lib/qr.js';
 // The decoders (jsQR + ZXing) load as a separate chunk on first use so the
@@ -719,10 +719,11 @@ function App() {
     try {
       const { decodeCanvas } = await loadDecoder();
       const results = [];
+      const batchSecrets = collectSensitiveValues(batchItems);
       for (const [index, item] of batchItems.entries()) {
         const check = validateBarcode(type, item.payload);
         if (!check.valid) {
-          results.push({ ...item, index, error: check.message, filename: batchFilename(item, index) });
+          results.push({ ...item, index, error: check.message, filename: batchFilename(item, index, 'png', batchSecrets) });
           continue;
         }
         const canvas = document.createElement('canvas');
@@ -737,7 +738,7 @@ function App() {
             ...item,
             index,
             url: canvas.toDataURL('image/png'),
-            filename: batchFilename(item, index),
+            filename: batchFilename(item, index, 'png', batchSecrets),
             verified,
             error: verified ? '' : 'Did not decode back to the exact payload.',
           });
@@ -745,7 +746,7 @@ function App() {
           results.push({
             ...item, index,
             error: `Could not render this payload (${error?.message || 'unknown error'}).`,
-            filename: batchFilename(item, index),
+            filename: batchFilename(item, index, 'png', batchSecrets),
           });
         }
         if (index % 40 === 39) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -767,13 +768,16 @@ function App() {
     try {
       const zip = new JSZip();
       const fixedDate = new Date(2026, 0, 1);
+      // Batch-wide redaction before any filename/manifest is written:
+      // a secret from one row must not leak through another row.
+      const exportRows = redactBatchExport(batchResults);
       for (const item of items) {
-        zip.file(item.filename, item.url.split(',')[1], { base64: true, date: fixedDate });
+        zip.file(exportRows[item.index].filename, item.url.split(',')[1], { base64: true, date: fixedDate });
       }
       const csvCell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
       const manifest = [
         'index,filename,label,payload,decode_verified',
-        ...batchResults.map((item) =>
+        ...exportRows.map((item) =>
           [item.index + 1, item.filename, csvCell(item.label || ''), csvCell(item.payload), item.verified ? 'yes' : 'no'].join(','),
         ),
       ].join('\n');

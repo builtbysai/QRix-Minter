@@ -9,6 +9,8 @@ import {
   inspectPayload,
   parseBatchInput,
   parseCsv,
+  isSensitivePayload,
+  redactBatchExport,
   redactForStorage,
   validateBarcode,
 } from '../src/lib/payloads.js';
@@ -300,4 +302,46 @@ test('known secrets scrub metadata in entries that no longer carry the payload',
   const favorites = redactForStorage([{ id: 'f', text: 'SKU-FAV', label: SECRET }], [SECRET]);
   assert.ok(!JSON.stringify(favorites).includes(SECRET));
   assert.equal(favorites[0].text, 'SKU-FAV');
+});
+
+test('ordinary text mentioning WiFi: is not a credential and survives storage', () => {
+  const prose = 'WiFi: the lobby network is down; ask at the desk';
+  assert.equal(isSensitivePayload(prose), false);
+  assert.equal(isSensitivePayload('WiFi: password is on the card'), false);
+  const kept = redactForStorage({
+    name: prose, folder: 'Home', text: prose, label: prose,
+    history: [{ text: prose }], backup: { projects: [{ name: prose, text: prose }] },
+  });
+  assert.equal(JSON.stringify(kept).includes(prose), true);
+  assert.equal(kept.text, prose);
+  // Semantic payloads, any case, truncated or escaped, still redact.
+  for (const payload of [
+    'WIFI:T:WPA;S:Home;P:Hunter2;;',
+    'wifi:t:wpa;s:Home;p:Hunter2;;',
+    'WIFI:P:Hunter2',
+    'prefix WIFI:T:WPA;S:Home;P:Hun\\;ter2;; suffix',
+  ]) {
+    assert.equal(isSensitivePayload(payload), true, payload);
+    assert.equal(/hunter2/i.test(JSON.stringify(redactForStorage({ text: payload, name: payload }))), false, payload);
+  }
+});
+
+test('batch export redacts secrets across rows in filenames and manifest', () => {
+  const rows = redactBatchExport([
+    { payload: 'WIFI:T:WPA;S:Home;P:Hunter2;;', label: 'home' },
+    { payload: 'https://example.com/sign', label: 'hunter2 sign' },
+    { payload: 'HUNTER2', label: 'plain' },
+    { payload: 'https://example.com/ok', label: 'Front door' },
+    { payload: 'WIFI:T:WPA;S:Cafe;P:p\\;ss word;;', label: 'cafe' },
+    { payload: 'https://example.com/x', label: 'p;ss word here' },
+  ]);
+  const whole = JSON.stringify(rows);
+  assert.equal(/hunter2/i.test(whole), false);
+  assert.equal(whole.includes('p;ss word'), false);
+  assert.equal(whole.includes('p\\;ss'), false);
+  assert.equal(rows[0].payload, '[redacted Wi-Fi payload]');
+  assert.equal(rows[3].label, 'Front door');
+  assert.equal(rows[3].payload, 'https://example.com/ok');
+  assert.match(rows[1].filename, /^002-wifi-code-[0-9a-f]{6}\.png$/);
+  assert.match(rows[3].filename, /^004-front-door-[0-9a-f]{6}\.png$/);
 });

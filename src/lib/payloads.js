@@ -328,38 +328,65 @@ export function assessContrast(fg, bg) {
 // collect every secret in the entry first, then scrub the whole WIFI
 // payload and every occurrence of each secret from every string and key.
 
-export const isSensitivePayload = (value) => /WIFI:/i.test(String(value ?? ''));
+// Semantic Wi-Fi payload recognition: WIFI: immediately followed by
+// KEY:value; fields (T/S/P/H...), not ordinary prose mentioning "WiFi:".
+// "WiFi: the lobby network is down" is text and must survive saving;
+// "WIFI:T:WPA;S:Home;P:secret;;" (or a truncated copy of one) is a credential.
+export function wifiSegments(value) {
+  const text = String(value ?? '');
+  const segments = [];
+  for (const match of text.matchAll(/WIFI:/gi)) {
+    let i = match.index + 5;
+    // A quoted CSV field can carry a newline inside the payload; only
+    // cross lines when a ;; terminator exists later, so a truncated copy
+    // in a multiline draft does not swallow the lines after it.
+    const crossesLines = text.slice(i).includes(';;');
+    const fields = {};
+    let valid = true;
+    while (valid) {
+      const key = /^([A-Za-z]):/.exec(text.slice(i));
+      if (!key) { valid = false; break; }
+      i += 2;
+      let fieldValue = '';
+      let terminated = false;
+      while (i < text.length) {
+        const char = text[i];
+        if (char === '\\' && i + 1 < text.length) { fieldValue += text.slice(i, i + 2); i += 2; continue; }
+        if (char === ';') { terminated = true; i += 1; break; }
+        if (char === '\n' && !crossesLines) break;
+        fieldValue += char; i += 1;
+      }
+      fields[key[1].toUpperCase()] = fieldValue;
+      if (!terminated) break; // truncated payload copy, still a credential
+      if (text[i] === ';') { i += 1; break; } // the ;; terminator
+      if (!/^[A-Za-z]:/.test(text.slice(i))) break;
+    }
+    if (valid && Object.keys(fields).length) {
+      segments.push({ start: match.index, end: i, fields });
+    }
+  }
+  return segments;
+}
+
+export const isSensitivePayload = (value) => wifiSegments(value).length > 0;
 
 const PASSWORD_KEY = /password/i;
 const NEUTRAL_NAME = 'Untitled code';
 const NEUTRAL_FOLDER = 'Unfiled';
 
-// Remove each WIFI:...;; segment (to its unescaped terminator, crossing
-// newlines inside quoted CSV fields). A segment with no terminator, such as
-// a name truncated from a payload, is removed to the end of its line.
+// Remove each semantic WIFI payload segment. Ordinary text that merely
+// mentions WiFi: is preserved exactly.
 function scrubWifiSegments(value) {
+  const segments = wifiSegments(value);
+  if (!segments.length) return value;
   let out = '';
-  let rest = value;
-  for (;;) {
-    const match = /WIFI:/i.exec(rest);
-    if (!match) return out + rest;
-    out += rest.slice(0, match.index);
-    const tail = rest.slice(match.index);
-    let end = -1;
-    for (let i = 5; i < tail.length; i += 1) {
-      if (tail[i] === '\\') {
-        i += 1; // escaped character, never a delimiter
-      } else if (tail[i] === ';' && tail[i + 1] === ';') {
-        end = i + 2;
-        break;
-      }
-    }
-    if (end === -1) {
-      const newline = tail.indexOf('\n');
-      end = newline === -1 ? tail.length : newline;
-    }
-    rest = tail.slice(end);
+  let cursor = 0;
+  for (const segment of segments) {
+    if (segment.start < cursor) continue;
+    out += value.slice(cursor, segment.start);
+    cursor = segment.end;
   }
+  return out + value.slice(cursor);
 }
 
 const unescapeWifi = (value) => value.replace(/\\(.)/g, '$1');
@@ -377,18 +404,10 @@ export function collectSensitiveValues(entry) {
   const walk = (value, key) => {
     if (typeof value === 'string') {
       if (key && PASSWORD_KEY.test(key)) add(value);
-      // P: values only count inside a WIFI segment, so ordinary text that
-      // happens to contain ";P:" is preserved untouched.
-      for (const wifi of value.matchAll(/WIFI:/gi)) {
-        const tail = value.slice(wifi.index);
-        let end = tail.length;
-        for (let i = 5; i < tail.length; i += 1) {
-          if (tail[i] === '\\') i += 1;
-          else if (tail[i] === ';' && tail[i + 1] === ';') { end = i + 2; break; }
-          else if (tail[i] === '\n' && !tail.slice(i).includes(';;')) { end = i; break; }
-        }
-        const password = /[;:]P:((?:\\.|[^;])*)/i.exec(tail.slice(0, end));
-        if (password) add(password[1]);
+      // P: values only count inside a semantic WIFI payload segment, so
+      // ordinary text mentioning WiFi: or containing ";P:" is untouched.
+      for (const segment of wifiSegments(value)) {
+        if (segment.fields.P) add(segment.fields.P);
       }
       return;
     }
@@ -408,8 +427,9 @@ function scrubString(value, secrets) {
   let out = scrubWifiSegments(value);
   for (const secret of secrets) {
     if (secret.length >= 4) {
-      out = out.split(secret).join('');
-    } else if (out.trim() === secret) {
+      // Case-insensitive: a label typed in different case still leaks it.
+      out = out.replace(new RegExp(secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '');
+    } else if (out.trim().toLowerCase() === secret.toLowerCase()) {
       // Very short secrets only scrub a whole-value match, so a password
       // like "x" cannot erase that letter from unrelated saved work.
       out = '';
@@ -594,10 +614,20 @@ export function shortHash(value) {
 
 // Deterministic, collision-resistant batch filenames:
 // 001-label-or-payload-slug-a1b2c3.png
-export function batchFilename(item, index, extension = 'png') {
-  // A filename is metadata: a Wi-Fi payload or a label carrying its secret
-  // must never slugify into one.
-  if (isSensitivePayload(item.payload) || isSensitivePayload(item.label)) {
+export function batchFilename(item, index, extension = 'png', knownSecrets = []) {
+  // A filename is metadata: a Wi-Fi payload, or a label/payload carrying
+  // any secret from anywhere in the batch (another row included, any
+  // case, escaped or not), must never slugify into one.
+  const secrets = [...new Set([
+    ...collectSensitiveValues(item),
+    ...knownSecrets.flatMap((secret) => [String(secret), unescapeWifi(String(secret)), escapeWifi(String(secret))]),
+  ])].filter((secret) => secret.length >= 4);
+  const carries = (value) => {
+    const text = String(value ?? '');
+    return isSensitivePayload(text)
+      || secrets.some((secret) => text.toLowerCase().includes(secret.toLowerCase()));
+  };
+  if (carries(item.payload) || carries(item.label)) {
     return `${String(index + 1).padStart(3, '0')}-wifi-code-${shortHash(item.payload)}.${extension}`;
   }
   const base = clean(item.label || item.payload)
@@ -606,6 +636,26 @@ export function batchFilename(item, index, extension = 'png') {
     .replace(/^-+|-+$/g, '')
     .slice(0, 40) || 'code';
   return `${String(index + 1).padStart(3, '0')}-${base}-${shortHash(item.payload)}.${extension}`;
+}
+
+// Batch-wide export redaction for ZIP filenames + manifest.csv: secrets
+// are collected from every row first, then scrubbed from every row's
+// filename, label, and payload. A Wi-Fi payload itself is never written
+// to the manifest; nonsensitive rows keep their exact label and payload.
+export function redactBatchExport(items) {
+  const secrets = collectSensitiveValues(items);
+  return items.map((item, index) => {
+    const label = scrubString(String(item.label ?? ''), secrets);
+    const payload = isSensitivePayload(item.payload)
+      ? '[redacted Wi-Fi payload]'
+      : scrubString(String(item.payload ?? ''), secrets);
+    return {
+      ...item,
+      filename: batchFilename(item, index, 'png', secrets),
+      label,
+      payload,
+    };
+  });
 }
 
 // --- Scanned payload inspection ------------------------------------------
@@ -622,7 +672,7 @@ const REDIRECT_HOSTS = new Set([
 export function inspectPayload(rawValue) {
   const exact = String(rawValue ?? '');
   const value = clean(rawValue);
-  if (/^WIFI:/i.test(value)) {
+  if (wifiSegments(value).some((segment) => segment.start === 0)) {
     const ssid = /S:((?:\\.|[^;])*)/i.exec(value)?.[1]?.replace(/\\(.)/g, '$1') || '';
     return {
       kind: 'wifi',
