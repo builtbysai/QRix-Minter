@@ -289,11 +289,18 @@ a:focus-visible,label:focus-within{outline:2px solid var(--accent);outline-offse
   .app-page .studio{
     grid-row:2;
     grid-template-columns:minmax(0,1fr) 148px;
-    grid-template-areas:"preview download" "main main" "advanced advanced";
-    grid-template-rows:max-content max-content max-content;
+    grid-template-areas:"previewtop download" "stage download" "guarantees download" "notes notes" "main main" "advanced advanced";
+    grid-template-rows:repeat(6,max-content);
     overflow-y:auto;align-content:start;
   }
-  .app-page .preview{padding:14px 8px 12px 14px;border-top:0;margin-top:0}
+  /* Preview children are studio grid items on mobile so the warnings
+     (.code-notes) get a real full-width row below both the proof and
+     download columns instead of spilling into the download column. */
+  .app-page .preview{display:contents}
+  .preview-top{grid-area:previewtop;padding:14px 8px 0 14px;align-self:start}
+  .app-page .canvas-stage{grid-area:stage;padding:0 8px 0 14px;align-self:start}
+  .guarantees{grid-area:guarantees;padding:0 8px 12px 14px;align-self:start}
+  .code-notes{grid-area:notes;padding:0 14px 12px;min-width:0}
   .preview-top{margin-bottom:8px}
   .preview-top>span{display:none}
   .app-page .canvas-stage{padding:0;justify-content:flex-start}
@@ -360,14 +367,21 @@ a:focus-visible,label:focus-within{outline:2px solid var(--accent);outline-offse
   .app-page .canvas-stage{justify-content:center}
   .app-page .code-wrap{margin:0 auto}
   .app-page .code-wrap canvas{width:min(38vw,300px)!important}
-  .code-note,.wifi-warning{margin-left:auto;margin-right:auto}
+  .code-note{margin-left:auto;margin-right:auto}
+  .code-notes .wifi-warning{max-width:420px;margin-left:auto;margin-right:auto}
   .guarantees{text-align:center}
 }
 @media(max-width:360px){
   .app-page .studio{grid-template-columns:minmax(0,1fr) 132px}
   .app-page .code-wrap canvas{width:min(48vw,176px)!important}
 }
-@media(max-width:560px){
-  .code-note{width:min(420px,calc(100vw - 32px))}
-  .wifi-warning{width:min(420px,calc(100vw - 32px));box-sizing:border-box}
+@media(max-width:900px){
+  /* Notes live in their own full-width grid row; they never size
+     themselves against the viewport or the adjacent column. */
+  .code-notes{display:grid;gap:8px}
+  .code-notes .wifi-warning{margin:0}
+  .code-note{margin-top:0;max-width:100%}
+}
+@media(max-width:900px) and (min-width:561px){
+  .code-note{max-width:420px}
 }

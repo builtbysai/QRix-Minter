@@ -445,6 +445,60 @@ try {
     assert(noteBox.y >= proof.y && noteBox.y < proof.y + proof.height + 160, 'warning sits near the code');
     return `Content y${Math.round(input.y)}; redirect warning visible; SVG/PDF/EPS/Copy/Share/Print reachable`;
   });
+  await check('mobile: expanded More formats never covers warnings at 320/390', async () => {
+    const states = [
+      ['redirect', 'https://bit.ly/example', '.code-note', /Redirect link/],
+      ['wifi', 'WIFI:T:WPA;S:TEST;P:QA_SYNTHETIC;;', '.wifi-warning', /Wi-Fi password/],
+      ['invalid', '', '.code-note', /Add content/],
+    ];
+    const intersects = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width
+      && a.y < b.y + b.height && b.y < a.y + a.height;
+    const fmt = (r) => `x${Math.round(r.x)}-${Math.round(r.x + r.width)} y${Math.round(r.y)}-${Math.round(r.y + r.height)}`;
+    const details = [];
+    for (const width of [390, 320]) {
+      await mobile.setViewportSize({ width, height: 844 });
+      for (const [name, payload, selector, pattern] of states) {
+        await mobile.goto(studioUrl, { waitUntil: 'networkidle' });
+        await mobile.locator('#payload-input').fill(payload);
+        const note = mobile.locator(selector);
+        await note.waitFor({ state: 'visible', timeout: 10000 });
+        assert(pattern.test(await note.innerText()), `${width} ${name}: warning text`);
+        // Expand secondary exports by keyboard focus, as a user would.
+        const summary = mobile.locator('.more-exports summary');
+        await summary.focus();
+        await mobile.keyboard.press('Enter');
+        await mobile.waitForTimeout(200);
+        if (!(await mobile.locator('.more-exports').evaluate((node) => node.open))) {
+          await summary.click();
+        }
+        await mobile.locator('.more-exports[open]').waitFor({ timeout: 5000 });
+        await mobile.evaluate(() => document.querySelector('.studio')?.scrollTo(0, 0));
+        await mobile.waitForTimeout(150);
+        const noteBox = await note.boundingBox();
+        const exportsBox = await mobile.locator('.more-exports').boundingBox();
+        assert(noteBox && exportsBox, `${width} ${name}: both boxes measurable`);
+        assert(!intersects(noteBox, exportsBox),
+          `${width} ${name}: warning ${fmt(noteBox)} must not intersect More formats ${fmt(exportsBox)}`);
+        assert(noteBox.x >= 0 && noteBox.x + noteBox.width <= width,
+          `${width} ${name}: warning ${fmt(noteBox)} fully inside ${width}px viewport width`);
+        assert(noteBox.y >= 0 && noteBox.y + noteBox.height <= 844,
+          `${width} ${name}: warning ${fmt(noteBox)} fully inside 844px viewport height`);
+        const hit = await note.evaluate((node) => {
+          const r = node.getBoundingClientRect();
+          const el = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          return Boolean(el && node.contains(el));
+        });
+        assert(hit, `${width} ${name}: warning center must be the topmost element, not covered`);
+        if (screenshotDir) {
+          await mobile.screenshot({ path: join(screenshotDir, `${width}-${name}-expanded.png`) });
+        }
+        details.push(`${width} ${name} note ${fmt(noteBox)} vs exports ${fmt(exportsBox)}`);
+      }
+    }
+    await mobile.setViewportSize({ width: 390, height: 844 });
+    measurements.warningGeometry = details;
+    return details.join('; ');
+  });
   await check('mobile keyboard shortcut and touch navigation', async () => {
     await mobile.locator('#payload-input').focus();
     await mobile.keyboard.press('Control+2');

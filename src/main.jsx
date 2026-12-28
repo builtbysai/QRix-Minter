@@ -1546,22 +1546,26 @@ function App() {
                   </div>
                   {compare && quality.status !== 'invalid' && <Compare text={text} fg={fg} bg={bg} />}
                 </div>
-                {sensitive && (
-                  <p className="wifi-warning" role="note">
-                    <AlertTriangle /> Anyone who scans this code gets the Wi-Fi password. Share it only where you would share the password.
-                  </p>
-                )}
-                {(quality.status !== 'ready' || payloadInspect?.redirectDependent) && (
-                  <div className="code-note" aria-live="polite">
-                    {quality.status !== 'ready' && (
-                      <p className={quality.status === 'warn' ? 'code-note-warn' : 'code-note-bad'}>
-                        <AlertTriangle /> <span><b>{quality.message || 'Checking output…'}</b>{quality.details ? ` ${quality.details}` : ''}</span>
+                {(sensitive || quality.status !== 'ready' || payloadInspect?.redirectDependent) && (
+                  <div className="code-notes">
+                    {sensitive && (
+                      <p className="wifi-warning" role="note">
+                        <AlertTriangle /> Anyone who scans this code gets the Wi-Fi password. Share it only where you would share the password.
                       </p>
                     )}
-                    {payloadInspect?.redirectDependent && (
-                      <p className="code-note-warn">
-                        <AlertTriangle /> <span>Redirect link: this payload points at <b>{payloadInspect.host}</b>, so that service controls where scanners land. The code itself is static, with no QRix redirect or tracking.</span>
-                      </p>
+                    {(quality.status !== 'ready' || payloadInspect?.redirectDependent) && (
+                      <div className="code-note" aria-live="polite">
+                        {quality.status !== 'ready' && (
+                          <p className={quality.status === 'warn' ? 'code-note-warn' : 'code-note-bad'}>
+                            <AlertTriangle /> <span><b>{quality.message || 'Checking output…'}</b>{quality.details ? ` ${quality.details}` : ''}</span>
+                          </p>
+                        )}
+                        {payloadInspect?.redirectDependent && (
+                          <p className="code-note-warn">
+                            <AlertTriangle /> <span>Redirect link: this payload points at <b>{payloadInspect.host}</b>, so that service controls where scanners land. The code itself is static, with no QRix redirect or tracking.</span>
+                          </p>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
