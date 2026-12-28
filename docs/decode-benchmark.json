@@ -1,0 +1,14 @@
+{
+  "generatedAt": "2026-12-28T02:47:31.940Z",
+  "cases": 80,
+  "productionDecoder": {
+    "passed": 80,
+    "failed": 0
+  },
+  "zxingNativeSizeOnly": {
+    "passed": 74,
+    "failed": 6
+  },
+  "elapsedMs": 3494,
+  "failures": []
+}
