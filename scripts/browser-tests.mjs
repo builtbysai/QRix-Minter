@@ -181,6 +181,7 @@ try {
       name: 'logo.png', mimeType: 'image/png', buffer: PNG.sync.write(logoPng),
     });
     await page.getByText('Scan verified').first().waitFor({ timeout: 15000 });
+    await page.locator('.more-exports summary').click();
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: 'SVG', exact: true }).click(),
@@ -415,6 +416,34 @@ try {
     assert(proof.y < input.y, 'code comes before the input on mobile');
     if (screenshotDir) await mobile.screenshot({ path: join(screenshotDir, 'qrix-mobile-390x844.png') });
     return `proof y${Math.round(proof.y)}-${Math.round(proof.y + proof.height)}, Download PNG y${Math.round(download.y)}-${Math.round(download.y + download.height)} of 844px viewport`;
+  });
+
+  await check('mobile: redirect warning visible, Content high, secondary exports reachable', async () => {
+    await mobile.goto(studioUrl, { waitUntil: 'networkidle' });
+    await mobile.getByText('Scan verified').first().waitFor({ timeout: 15000 });
+    const input = await mobile.locator('#payload-input').boundingBox();
+    measurements.mobileContentY = Math.round(input.y);
+    assert(input.y < 587, `Content starts y${Math.round(input.y)}, must be higher than y587`);
+    // Secondary exports grouped, reachable by keyboard, all present.
+    const summary = mobile.locator('.more-exports summary');
+    await summary.focus();
+    await mobile.keyboard.press('Enter');
+    for (const name of [/^SVG$/, /^PDF$/, /^EPS$/, /Copy/, /Share/, /Print/]) {
+      const btn = mobile.getByRole('button', { name });
+      await btn.waitFor({ state: 'visible', timeout: 5000 });
+      assert(await btn.isEnabled(), `${name} must be enabled`);
+    }
+    await summary.click();
+    // Redirect warning must be visible near the code on mobile.
+    await mobile.locator('#payload-input').fill('https://bit.ly/example');
+    const note = mobile.locator('.code-note');
+    await note.waitFor({ state: 'visible', timeout: 10000 });
+    const noteText = await note.innerText();
+    assert(/Redirect link/.test(noteText) && noteText.includes('bit.ly'), `redirect warning: ${noteText}`);
+    const noteBox = await note.boundingBox();
+    const proof = await mobile.locator('.code-wrap').boundingBox();
+    assert(noteBox.y >= proof.y && noteBox.y < proof.y + proof.height + 160, 'warning sits near the code');
+    return `Content y${Math.round(input.y)}; redirect warning visible; SVG/PDF/EPS/Copy/Share/Print reachable`;
   });
   await check('mobile keyboard shortcut and touch navigation', async () => {
     await mobile.locator('#payload-input').focus();

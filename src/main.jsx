@@ -1543,7 +1543,6 @@ function App() {
                         <p>{quality.message}</p>
                       </div>
                     )}
-                    <span>QRIX / {type.toUpperCase()}</span>
                   </div>
                   {compare && quality.status !== 'invalid' && <Compare text={text} fg={fg} bg={bg} />}
                 </div>
@@ -1551,6 +1550,20 @@ function App() {
                   <p className="wifi-warning" role="note">
                     <AlertTriangle /> Anyone who scans this code gets the Wi-Fi password. Share it only where you would share the password.
                   </p>
+                )}
+                {(quality.status !== 'ready' || payloadInspect?.redirectDependent) && (
+                  <div className="code-note" aria-live="polite">
+                    {quality.status !== 'ready' && (
+                      <p className={quality.status === 'warn' ? 'code-note-warn' : 'code-note-bad'}>
+                        <AlertTriangle /> <span><b>{quality.message || 'Checking output…'}</b>{quality.details ? ` ${quality.details}` : ''}</span>
+                      </p>
+                    )}
+                    {payloadInspect?.redirectDependent && (
+                      <p className="code-note-warn">
+                        <AlertTriangle /> <span>Redirect link: this payload points at <b>{payloadInspect.host}</b>, so that service controls where scanners land. The code itself is static, with no QRix redirect or tracking.</span>
+                      </p>
+                    )}
+                  </div>
                 )}
                 <p className="guarantees">No account · Nothing uploaded · Works offline</p>
               </section>
@@ -1567,7 +1580,7 @@ function App() {
                 <p className="static-note">
                   Static code: the destination is encoded directly in the pattern.
                   No QRix redirect, no scan tracking, no expiry. It keeps working
-                  even if QRix disappears. Downloaded file names and metadata are redacted; a Wi-Fi password lives only inside the code.
+                  even if QRix disappears. For Wi-Fi codes, downloaded file names and metadata are redacted; the password lives only inside the code.
                   {payloadInspect?.redirectDependent && (
                     <span className="redirect-flag"> This payload itself points at a redirect service ({payloadInspect.host}), so that service controls where scanners land.</span>
                   )}
@@ -1576,16 +1589,21 @@ function App() {
                   <button className="primary" disabled={!canExport} onClick={exportPng}>
                     <Download /> Download PNG <kbd>⌘D</kbd>
                   </button>
-                  <button disabled={!canExport} onClick={exportSvg}><Code2 /> SVG</button>
-                  {type === 'qr' && (
-                    <>
-                      <button disabled={!canExport} onClick={() => exportVector('pdf')}>PDF</button>
-                      <button disabled={!canExport} onClick={() => exportVector('eps')}>EPS</button>
-                    </>
-                  )}
-                  <button disabled={!canExport} onClick={copyImage}><Copy /> Copy</button>
-                  <button disabled={!canExport} onClick={share}><Share2 /> Share</button>
-                  <button disabled={!canExport} onClick={() => window.print()} aria-label="Print"><Printer /></button>
+                  <details className="more-exports">
+                    <summary aria-label="More export formats and actions">More formats</summary>
+                    <div className="more-exports-grid">
+                      <button disabled={!canExport} onClick={exportSvg}><Code2 /> SVG</button>
+                      {type === 'qr' && (
+                        <>
+                          <button disabled={!canExport} onClick={() => exportVector('pdf')}>PDF</button>
+                          <button disabled={!canExport} onClick={() => exportVector('eps')}>EPS</button>
+                        </>
+                      )}
+                      <button disabled={!canExport} onClick={copyImage}><Copy /> Copy</button>
+                      <button disabled={!canExport} onClick={share}><Share2 /> Share</button>
+                      <button disabled={!canExport} onClick={() => window.print()}><Printer /> Print</button>
+                    </div>
+                  </details>
                 </div>
               </aside>
 
@@ -1680,7 +1698,7 @@ function App() {
                 )}
 
                 <button className="disclosure" aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>
-                  <span><History /> Recent work <i>{history.length}</i></span>
+                  <span><History /> Recent work{history.length > 0 && <i>{history.length}</i>}</span>
                   <ChevronDown className={historyOpen ? 'flip' : ''} />
                 </button>
                 {historyOpen && (
