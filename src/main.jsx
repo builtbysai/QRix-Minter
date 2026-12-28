@@ -1185,17 +1185,6 @@ function App() {
         <Landing goStudio={goStudio} install={install} />
       ) : (
         <>
-          <section className="app-intro">
-            <div>
-              <span className="eyebrow"><QrixSpark /> CODE STUDIO</span>
-              <h1>What will you mint?</h1>
-            </div>
-            <div className="metrics">
-              <div><strong>{stats.total}</strong><span>saved exports</span></div>
-              <div><strong>{stats.unique}</strong><span>unique payloads</span></div>
-              <div><strong>{stats.top.toUpperCase()}</strong><span>most used</span></div>
-            </div>
-          </section>
 
           <nav className="modebar" aria-label="Studio sections">
             {[
@@ -1401,7 +1390,7 @@ function App() {
           {mode === 'single' && (
             <section className="studio">
               <aside className="controls controls-main">
-                <div className="section-label" id="format-label">FORMAT</div>
+                <div className="section-label" id="format-label">Code type</div>
                 <div className="types" role="group" aria-labelledby="format-label">
                   {TYPES.map(([id, label, Icon], index) => (
                     <button
@@ -1485,7 +1474,7 @@ function App() {
                 )}
 
                 <label className="payload" htmlFor="payload-input">
-                  <span>CONTENT</span>
+                  <span>Content</span>
                   <textarea
                     id="payload-input"
                     value={text}
@@ -1523,7 +1512,7 @@ function App() {
 
               <section className="preview" aria-label="Live proof">
                 <div className="preview-top">
-                  <span>LIVE PROOF</span>
+                  <span>Your code</span>
                   <div>
                     <button onClick={() => setCompare(!compare)} className={compare ? 'on' : ''} aria-pressed={compare}>
                       <BarChart3 /> Compare
@@ -1558,6 +1547,16 @@ function App() {
                   </div>
                   {compare && quality.status !== 'invalid' && <Compare text={text} fg={fg} bg={bg} />}
                 </div>
+                {sensitive && (
+                  <p className="wifi-warning" role="note">
+                    <AlertTriangle /> Anyone who scans this code gets the Wi-Fi password. Share it only where you would share the password.
+                  </p>
+                )}
+                <p className="guarantees">No account · Nothing uploaded · Works offline</p>
+              </section>
+
+              <aside className="download-col" aria-label="Download">
+                <div className="section-label">Download</div>
                 <div className={`quality ${quality.status === 'invalid' || quality.status === 'unverified' || quality.status === 'error' ? 'quality-bad' : ''}`} aria-live="polite">
                   {quality.status === 'ready' ? <ShieldCheck /> : <AlertTriangle />}
                   <div>
@@ -1568,7 +1567,7 @@ function App() {
                 <p className="static-note">
                   Static code: the destination is encoded directly in the pattern.
                   No QRix redirect, no scan tracking, no expiry. It keeps working
-                  even if QRix disappears.
+                  even if QRix disappears. Downloaded file names and metadata are redacted; a Wi-Fi password lives only inside the code.
                   {payloadInspect?.redirectDependent && (
                     <span className="redirect-flag"> This payload itself points at a redirect service ({payloadInspect.host}), so that service controls where scanners land.</span>
                   )}
@@ -1588,7 +1587,7 @@ function App() {
                   <button disabled={!canExport} onClick={share}><Share2 /> Share</button>
                   <button disabled={!canExport} onClick={() => window.print()} aria-label="Print"><Printer /></button>
                 </div>
-              </section>
+              </aside>
 
               <aside className="controls controls-advanced">
                 <button className="disclosure" aria-expanded={customize} onClick={() => setCustomize(!customize)}>

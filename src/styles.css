@@ -256,3 +256,67 @@ a:focus-visible,label:focus-within{outline:2px solid var(--accent);outline-offse
   .app-page .preview{margin-top:0;padding-top:16px;border-top:1px solid var(--line)}
   .controls-advanced{border-top:1px solid var(--line);padding-top:6px}
 }
+
+/* Direction A (Hans, Dec 28): code-first studio.
+   Desktop three columns: type+fields | code stage | download stack.
+   Mobile code-first: QR and Download PNG adjacent at top. */
+.app-page{grid-template-rows:64px 60px minmax(0,1fr)}
+.app-page .modebar{margin:6px auto}
+.app-page .studio{
+  grid-template-columns:340px minmax(0,1fr) 288px;
+  grid-template-areas:"main preview download" "advanced preview download";
+  grid-template-rows:auto minmax(0,1fr);
+}
+.download-col{grid-area:download;border-left:1px solid var(--line);padding:24px 20px;overflow-y:auto;min-height:0;scrollbar-width:thin}
+.download-col .section-label{font:700 .82rem inherit;letter-spacing:0;color:var(--ink);margin-bottom:12px}
+.controls-main .section-label,.payload>span,.template-form label{font:700 .82rem inherit;letter-spacing:0;color:var(--ink);text-transform:none}
+.download-col .actions{flex-direction:column;gap:8px}
+.download-col .actions button{width:100%;height:44px;justify-content:center}
+.download-col .actions .primary{flex:none}
+.download-col .quality{margin-top:16px}
+.wifi-warning{display:flex;gap:8px;align-items:flex-start;background:color-mix(in srgb,#c98a12 12%,transparent);border:1px solid color-mix(in srgb,#c98a12 40%,var(--line));border-radius:12px;padding:12px 14px;font-size:.8rem;line-height:1.5;margin:12px 0 0}
+.wifi-warning svg{width:16px;flex:0 0 16px;margin-top:2px;color:#c98a12}
+.guarantees{font-size:.76rem;font-weight:700;color:var(--muted);margin:12px 0 0;text-align:center}
+.app-page .preview{padding:20px 24px}
+.preview-top{font:700 .82rem inherit;letter-spacing:0;color:var(--ink);text-transform:none}
+.noise{display:none}
+@media(max-width:1100px) and (min-width:901px){
+  .app-page .studio{grid-template-columns:300px minmax(0,1fr) 248px}
+}
+@media(max-width:900px){
+  .app-page{grid-template-rows:58px minmax(0,1fr) calc(64px + env(safe-area-inset-bottom))}
+  .app-page .modebar{grid-row:3}
+  .app-page .studio{
+    grid-row:2;
+    grid-template-columns:minmax(0,1fr) 148px;
+    grid-template-areas:"preview download" "main main" "advanced advanced";
+    grid-template-rows:max-content max-content max-content;
+    overflow-y:auto;align-content:start;
+  }
+  .app-page .preview{padding:14px 8px 12px 14px;border-top:0;margin-top:0}
+  .preview-top{margin-bottom:8px}
+  .preview-top>span{display:none}
+  .app-page .canvas-stage{padding:0;justify-content:flex-start}
+  .app-page .code-wrap{margin:0;padding:10px 10px 6px;max-width:100%}
+  .app-page .code-wrap canvas{width:min(50vw,208px)!important}
+  .code-wrap span{display:none}
+  .wifi-warning{font-size:.72rem;padding:10px 12px}
+  .guarantees{text-align:left;font-size:.7rem}
+  .download-col{border-left:0;padding:14px 14px 12px 4px;overflow:visible}
+  .download-col .section-label{display:none}
+  .download-col .actions{gap:8px}
+  .download-col .actions button{height:44px;padding:0 8px;font-size:.78rem}
+  .download-col .quality,.download-col .static-note{display:none}
+  .controls-main{border-top:1px solid var(--line);padding:16px 16px 8px}
+  .controls-main .types{grid-template-columns:repeat(4,1fr)}
+}
+@media print{.download-col,.wifi-warning,.guarantees{display:none!important}}
+.canvas-stage{background-image:none;mask-image:none}
+.download-col{display:flex;flex-direction:column}
+.download-col .actions{order:1}
+.download-col .quality{order:2}
+.download-col .static-note{order:3}
+@media(max-width:900px){
+  .download-col .actions button{white-space:nowrap}
+  .download-col .actions kbd{display:none}
+}

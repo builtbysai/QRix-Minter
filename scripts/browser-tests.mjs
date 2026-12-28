@@ -389,7 +389,7 @@ try {
     await swContext.setOffline(true);
     const offlinePage = await swContext.newPage();
     await offlinePage.goto(studioUrl, { waitUntil: 'load' });
-    await offlinePage.getByText('What will you mint?').waitFor({ timeout: 15000 });
+    await offlinePage.getByText('Scan verified').first().waitFor({ timeout: 15000 });
     await offlinePage.getByText('Scan verified').first().waitFor({ timeout: 20000 });
     await swContext.setOffline(false);
     return 'offline studio rendered and verified from cache';
@@ -401,18 +401,20 @@ try {
     viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, acceptDownloads: true,
   });
   const mobile = await mobileContext.newPage();
-  await check('mobile 390x844: proof visible after compact input (blocker 8)', async () => {
+  await check('mobile 390x844: code-first, proof and Download above fold (direction A)', async () => {
     await mobile.goto(studioUrl, { waitUntil: 'networkidle' });
     await mobile.getByText('Scan verified').first().waitFor({ timeout: 15000 });
     const proof = await mobile.locator('.code-wrap').boundingBox();
     const input = await mobile.locator('#payload-input').boundingBox();
+    const download = await mobile.getByRole('button', { name: /Download PNG/ }).boundingBox();
     const actions = await mobile.locator('.actions').boundingBox();
-    measurements.mobile = { proof, input, actions, viewport: { width: 390, height: 844 } };
-    assert(proof && proof.y < 844, `proof top ${proof?.y} must be inside the first viewport`);
-    assert(proof.y > input.y, 'proof follows the input');
-    assert(!actions || actions.y >= proof.y + proof.height - 2, 'sticky actions must not cover the proof');
+    measurements.mobile = { proof, input, download, actions, viewport: { width: 390, height: 844 } };
+    assert(proof && proof.y + proof.height <= 844, `proof bottom ${proof && proof.y + proof.height} must be inside the first viewport`);
+    assert(download && download.y + download.height <= 844, `Download PNG bottom ${download && download.y + download.height} must be inside the 844px viewport`);
+    assert(download.x >= proof.x + proof.width - 2, 'Download PNG sits beside the code');
+    assert(proof.y < input.y, 'code comes before the input on mobile');
     if (screenshotDir) await mobile.screenshot({ path: join(screenshotDir, 'qrix-mobile-390x844.png') });
-    return `proof top ${Math.round(proof.y)}px, bottom ${Math.round(proof.y + proof.height)}px of 844px viewport`;
+    return `proof y${Math.round(proof.y)}-${Math.round(proof.y + proof.height)}, Download PNG y${Math.round(download.y)}-${Math.round(download.y + download.height)} of 844px viewport`;
   });
   await check('mobile keyboard shortcut and touch navigation', async () => {
     await mobile.locator('#payload-input').focus();
@@ -478,7 +480,7 @@ try {
     assert(!backup.includes(SECRET) && !backup.includes('WIFI:'), 'backup must exclude the secret');
     assert(backup.includes('Keep Me'), 'backup keeps nonsensitive projects');
     await privacy.reload({ waitUntil: 'networkidle' });
-    await privacy.getByText('What will you mint?').waitFor({ timeout: 15000 });
+    await privacy.locator('.modebar').waitFor({ timeout: 15000 });
     await privacy.waitForTimeout(400);
     stored = await assertNoSecret('after reload');
     assert(stored.includes('Keep Me'), 'nonsensitive project survives reload');
@@ -506,7 +508,7 @@ try {
       ]));
     }, [SECRET, WIFI_PAYLOAD]);
     await privacy.reload({ waitUntil: 'networkidle' });
-    await privacy.getByText('What will you mint?').waitFor({ timeout: 15000 });
+    await privacy.locator('.modebar').waitFor({ timeout: 15000 });
     await privacy.waitForTimeout(500);
     const stored = await assertNoSecret('legacy migration');
     for (const kept of ['SKU-LEGACY', 'Legacy Keep', 'SKU-HIST', 'SKU-FAV', 'Untitled code']) {
@@ -563,7 +565,7 @@ try {
     ]);
     assert(readFileSync(await backupDownload.path(), 'utf8').includes(prose), 'backup keeps WiFi prose');
     await privacy.reload({ waitUntil: 'networkidle' });
-    await privacy.getByText('What will you mint?').waitFor({ timeout: 15000 });
+    await privacy.locator('.modebar').waitFor({ timeout: 15000 });
     await privacy.waitForTimeout(400);
     stored = await privacy.evaluate(() => Object.values(localStorage).join('\n'));
     assert(stored.includes(prose), 'WiFi prose survives reload');
