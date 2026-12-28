@@ -426,6 +426,129 @@ try {
   });
   await mobileContext.close();
 
+  // Privacy re-audit: batch drafts, project metadata, backups, legacy scrub.
+  const privacyContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+  const privacy = await privacyContext.newPage();
+  privacy.on('pageerror', (error) => console.log('PAGE ERROR', error.message));
+  const SECRET = 'QA_SYNTHETIC';
+  const WIFI_PAYLOAD = `WIFI:T:WPA;S:TEST;P:${SECRET};;`;
+  const wholeStorage = () => privacy.evaluate(() => {
+    const values = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      values.push(`${key}=${localStorage.getItem(key)}`);
+    }
+    return values.join('\n');
+  });
+  const assertNoSecret = async (where) => {
+    const stored = await wholeStorage();
+    const leaky = stored.split('\n').filter((line) => line.includes(SECRET) || line.includes('WIFI:'));
+    assert(!leaky.length, `${where}: secret in localStorage keys ${leaky.map((line) => line.split('=')[0]).join(',')}`);
+    return stored;
+  };
+  await check('batch wifi, blank/explicit project metadata, backup, reload stay secret-free', async () => {
+    await privacy.goto(studioUrl, { waitUntil: 'networkidle' });
+    await privacy.getByText('Scan verified').first().waitFor({ timeout: 15000 });
+    await privacy.locator('#payload-input').fill('SKU-KEEP');
+    await privacy.getByLabel('Project name').fill('Keep Me');
+    await privacy.locator('.project-save button').click();
+    await privacy.getByText('Keep Me').first().waitFor({ timeout: 10000 });
+    await privacy.getByRole('button', { name: /Batch/ }).click();
+    await privacy.locator('textarea[aria-label^="Batch values"]').fill(
+      `SKU-BATCH-KEEP\n${WIFI_PAYLOAD}\n"${SECRET}","${WIFI_PAYLOAD}"\nSKU-AFTER`,
+    );
+    await privacy.waitForTimeout(500);
+    let stored = await assertNoSecret('batch draft');
+    assert(stored.includes('SKU-BATCH-KEEP') && stored.includes('SKU-AFTER'), 'nonsensitive batch rows kept in draft');
+    await privacy.getByRole('button', { name: /Create/ }).click();
+    await privacy.locator('#payload-input').fill(WIFI_PAYLOAD);
+    await privacy.locator('.project-save button').click();
+    await privacy.getByText('Untitled code').first().waitFor({ timeout: 10000 });
+    await assertNoSecret('blank-name wifi project');
+    await privacy.getByLabel('Project name').fill(SECRET);
+    await privacy.getByLabel('Folder', { exact: true }).fill(SECRET);
+    await privacy.locator('.project-save button').click();
+    await privacy.waitForTimeout(400);
+    await assertNoSecret('explicit secret metadata');
+    const [backupDownload] = await Promise.all([
+      privacy.waitForEvent('download'),
+      privacy.getByRole('button', { name: /Export backup/ }).click(),
+    ]);
+    const backup = readFileSync(await backupDownload.path(), 'utf8');
+    assert(!backup.includes(SECRET) && !backup.includes('WIFI:'), 'backup must exclude the secret');
+    assert(backup.includes('Keep Me'), 'backup keeps nonsensitive projects');
+    await privacy.reload({ waitUntil: 'networkidle' });
+    await privacy.getByText('What will you mint?').waitFor({ timeout: 15000 });
+    await privacy.waitForTimeout(400);
+    stored = await assertNoSecret('after reload');
+    assert(stored.includes('Keep Me'), 'nonsensitive project survives reload');
+    await privacy.getByRole('button', { name: /Batch/ }).click();
+    const batchValue = await privacy.locator('textarea[aria-label^="Batch values"]').inputValue();
+    assert(batchValue.includes('SKU-BATCH-KEEP') && !batchValue.includes(SECRET), `batch after reload: ${batchValue}`);
+    return 'whole-storage and backup assertions clean; nonsensitive work kept';
+  });
+  await check('legacy stored secrets are scrubbed on load without losing work', async () => {
+    await privacy.evaluate(([secret, wifi]) => {
+      localStorage.setItem('qrixDraft', JSON.stringify({
+        version: 2, mode: 'batch', type: 'qr', text: wifi,
+        batch: `SKU-LEGACY\n${wifi}`, fields: { Password: secret },
+      }));
+      localStorage.setItem('qrixProjects', JSON.stringify([
+        { id: 'legacy-1', name: wifi, folder: secret, text: wifi, type: 'qr', fields: { Password: secret } },
+        { id: 'legacy-2', name: 'Legacy Keep', folder: 'Home', text: 'SKU-LEGACY-PROJECT', type: 'qr', fields: {} },
+      ]));
+      localStorage.setItem('qrixHistory', JSON.stringify([
+        { id: 'h-1', text: wifi, type: 'qr' },
+        { id: 'h-2', text: 'SKU-HIST', type: 'qr' },
+      ]));
+      localStorage.setItem('qrixFavorites', JSON.stringify([
+        { id: 'f-1', text: 'SKU-FAV', type: 'qr', label: secret },
+      ]));
+    }, [SECRET, WIFI_PAYLOAD]);
+    await privacy.reload({ waitUntil: 'networkidle' });
+    await privacy.getByText('What will you mint?').waitFor({ timeout: 15000 });
+    await privacy.waitForTimeout(500);
+    const stored = await assertNoSecret('legacy migration');
+    for (const kept of ['SKU-LEGACY', 'Legacy Keep', 'SKU-HIST', 'SKU-FAV', 'Untitled code']) {
+      assert(stored.includes(kept), `legacy migration keeps ${kept}`);
+    }
+    const batchValue = await privacy.locator('textarea[aria-label^="Batch values"]').inputValue();
+    assert(batchValue.includes('SKU-LEGACY') && !batchValue.includes(SECRET), `legacy batch: ${batchValue}`);
+    return 'draft/projects/history/favorites scrubbed, nonsensitive entries kept';
+  });
+  await check('exact whitespace in QR, batch ZIP, and scan; blank latitude rejected', async () => {
+    await privacy.getByRole('button', { name: /Create/ }).click();
+    await privacy.locator('#payload-input').fill('  x  ');
+    await privacy.getByText('Scan verified').first().waitFor({ timeout: 15000 });
+    await privacy.getByRole('button', { name: /Batch/ }).click();
+    await privacy.locator('textarea[aria-label^="Batch values"]').fill('  x  ');
+    await privacy.getByRole('button', { name: /Mint all/ }).click();
+    await privacy.getByText(/1 decode-verified/).waitFor({ timeout: 20000 });
+    const [zipDownload] = await Promise.all([
+      privacy.waitForEvent('download'),
+      privacy.getByRole('button', { name: /Download ZIP/ }).click(),
+    ]);
+    const zip = await JSZip.loadAsync(readFileSync(await zipDownload.path()));
+    const manifest = await zip.file('manifest.csv').async('string');
+    assert(manifest.includes('"  x  "'), `manifest must keep exact whitespace: ${manifest}`);
+    await privacy.getByRole('button', { name: /Scan/ }).click();
+    await privacy.getByRole('tab', { name: /Photos/ }).click();
+    const png = await QRCode.toBuffer('  x  ', { width: 420, margin: 4, errorCorrectionLevel: 'H' });
+    await privacy.locator('input[aria-label="Choose photos to scan"]').setInputFiles({
+      name: 'spaces.png', mimeType: 'image/png', buffer: png,
+    });
+    await privacy.locator('.scan-result-value').first().waitFor({ timeout: 20000 });
+    const scanned = await privacy.locator('.scan-result-value').first().evaluate((node) => node.textContent);
+    assert(scanned === '  x  ', `scan result must keep exact whitespace: ${JSON.stringify(scanned)}`);
+    await privacy.getByRole('button', { name: /Templates/ }).click();
+    await privacy.locator('.template-card', { hasText: 'Latitude' }).click();
+    await privacy.getByLabel('Longitude').fill('40');
+    await privacy.getByText(/Latitude is required/).first().waitFor({ timeout: 10000 });
+    assert((await privacy.locator('#payload-input').inputValue()) === '', 'blank latitude must not mint geo:0,40');
+    return 'whitespace exact end to end; geo:0,40 blocked';
+  });
+  await privacyContext.close();
+
   if (screenshotDir) {
     await page.evaluate(() => localStorage.clear());
     await page.reload({ waitUntil: 'networkidle' });

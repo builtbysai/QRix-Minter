@@ -13,7 +13,7 @@ import {
 import './styles.css';
 import {
   BATCH_LIMIT, LABEL_SHEETS, assessContrast, batchFilename, buildSerialItems,
-  buildTemplate, containsSensitive, inspectPayload, isSensitivePayload,
+  buildTemplate, collectSensitiveValues, inspectPayload, isSensitivePayload,
   parseBatchInput, redactForStorage, validateBarcode,
 } from './lib/payloads.js';
 import { QUIET_ZONE_MODULES, createQrMatrix, integerRenderSize, qrToEps, qrToPdf, qrToSvg } from './lib/qr.js';
@@ -107,10 +107,29 @@ const safeStore = (key) => {
 const safeDraft = () => {
   try {
     const value = JSON.parse(localStorage.getItem('qrixDraft') || 'null');
-    return value && typeof value === 'object' && !Array.isArray(value) ? redactForStorage(value) : {};
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   } catch {
     return {};
   }
+};
+// Legacy migration: collect secrets across every store first, so a secret
+// stored in one place (a project payload) also scrubs metadata that only
+// repeats it in another (a favorite label), then redact each store whole.
+const loadInitialStores = () => {
+  const rawDraft = safeDraft();
+  const rawHistory = safeStore('qrixHistory');
+  const rawFavorites = safeStore('qrixFavorites');
+  const rawProjects = safeStore('qrixProjects');
+  const knownSecrets = collectSensitiveValues({
+    draft: rawDraft, history: rawHistory, favorites: rawFavorites, projects: rawProjects,
+  });
+  const keepEntry = (entry) => entry && typeof entry.text === 'string' && entry.text !== '';
+  return {
+    draft: redactForStorage(rawDraft, knownSecrets),
+    history: redactForStorage(rawHistory, knownSecrets).filter(keepEntry),
+    favorites: redactForStorage(rawFavorites, knownSecrets).filter(keepEntry),
+    projects: redactForStorage(rawProjects, knownSecrets),
+  };
 };
 const safeTheme = () => {
   try {
@@ -270,7 +289,8 @@ async function logoRasterFromDataUrl(dataUrl, side = 256) {
 }
 
 function App() {
-  const draft = useRef(safeDraft()).current;
+  const initialStores = useRef(loadInitialStores()).current;
+  const { draft } = initialStores;
   const [theme, setTheme] = useState(safeTheme);
   const [page, setPage] = useState(location.hash === '#studio' ? 'studio' : 'home');
   const [installPrompt, setInstallPrompt] = useState(null);
@@ -286,10 +306,9 @@ function App() {
   const [logoSize, setLogoSize] = useState(draft.logoSize || 18);
   const [template, setTemplate] = useState(() => TEMPLATES.find((t) => t.id === draft.templateId) || null);
   const [fields, setFields] = useState(draft.fields || {});
-  // Purge any sensitive entries older versions may have stored.
-  const [history, setHistory] = useState(() => safeStore('qrixHistory').filter((entry) => !containsSensitive(entry)));
-  const [favorite, setFavorite] = useState(() => safeStore('qrixFavorites').filter((entry) => !containsSensitive(entry)));
-  const [projects, setProjects] = useState(() => safeStore('qrixProjects').map(redactForStorage));
+  const [history, setHistory] = useState(initialStores.history);
+  const [favorite, setFavorite] = useState(initialStores.favorites);
+  const [projects, setProjects] = useState(initialStores.projects);
   const [projectName, setProjectName] = useState('');
   const [projectFolder, setProjectFolder] = useState('');
   const [batch, setBatch] = useState(draft.batch ?? 'https://builtbysai.com/QRix-Minter/\nSKU-001\nSKU-002');
@@ -334,9 +353,20 @@ function App() {
     document.documentElement.dataset.theme = theme;
     safeSet('qrixTheme', theme);
   }, [theme]);
-  useEffect(() => safeSet('qrixHistory', JSON.stringify(history)), [history]);
-  useEffect(() => safeSet('qrixFavorites', JSON.stringify(favorite)), [favorite]);
-  useEffect(() => safeSet('qrixProjects', JSON.stringify(projects.map(redactForStorage))), [projects]);
+  // Whole-collection redaction with the secrets known from the live inputs,
+  // so metadata repeating the current Wi-Fi password cannot persist either.
+  useEffect(() => {
+    const knownSecrets = collectSensitiveValues({ text, fields, batch });
+    safeSet('qrixHistory', JSON.stringify(redactForStorage(history, knownSecrets).filter((entry) => entry.text !== '')));
+  }, [history, text, fields, batch]);
+  useEffect(() => {
+    const knownSecrets = collectSensitiveValues({ text, fields, batch });
+    safeSet('qrixFavorites', JSON.stringify(redactForStorage(favorite, knownSecrets).filter((entry) => entry.text !== '')));
+  }, [favorite, text, fields, batch]);
+  useEffect(() => {
+    const knownSecrets = collectSensitiveValues({ text, fields, batch });
+    safeSet('qrixProjects', JSON.stringify(redactForStorage(projects, knownSecrets)));
+  }, [projects, text, fields, batch]);
 
   // Drafts never persist Wi-Fi payloads or template passwords.
   useEffect(() => {
@@ -407,7 +437,7 @@ function App() {
 
   const inputProblem = useMemo(() => {
     if (template && templateResult.errors.length) return templateResult.errors[0];
-    if (!text.trim()) return template ? 'Fill in the template to mint your code.' : 'Add content to mint your code.';
+    if (text === '') return template ? 'Fill in the template to mint your code.' : 'Add content to mint your code.';
     if (!barcodeCheck.valid) return barcodeCheck.message;
     if (contrast.verdict === 'blocked') return contrast.message;
     return '';
@@ -465,7 +495,7 @@ function App() {
             });
           }
         } else {
-          drawBarcodeCanvas(canvas, text, type, { fg, bg });
+          drawBarcodeCanvas(canvas, type === 'code128' ? text : barcodeCheck.normalized, type, { fg, bg });
           svgRef.current = '';
         }
         if (cancelled || token !== renderTokenRef.current) return;
@@ -587,7 +617,7 @@ function App() {
     if (type !== 'qr') {
       const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       try {
-        JsBarcode(node, text, {
+        JsBarcode(node, type === 'code128' ? text : barcodeCheck.normalized, {
           format: type === 'upc' ? 'UPC' : type === 'ean13' ? 'EAN13' : 'CODE128',
           lineColor: fg, background: bg, width: 3, height: 150, margin: 24,
           displayValue: true, font: 'Inter, system-ui, sans-serif', fontSize: 22,
@@ -698,7 +728,7 @@ function App() {
         const canvas = document.createElement('canvas');
         try {
           if (type === 'qr') drawQrCanvas(canvas, item.payload, { size: 360, ec, fg, bg });
-          else drawBarcodeCanvas(canvas, item.payload, type, { fg, bg });
+          else drawBarcodeCanvas(canvas, type === 'code128' ? item.payload : check.normalized, type, { fg, bg });
           const expected = type === 'qr' || type === 'code128' ? item.payload : check.normalized;
           const { decodeCanvas } = await loadDecoder();
           const decoded = decodeCanvas(canvas);
@@ -757,12 +787,15 @@ function App() {
 
   // --- Projects, backup, clear -------------------------------------------
   const saveProject = () => {
-    const name = projectName.trim() || text.slice(0, 42) || 'Untitled code';
-    const project = redactForStorage({
-      id: uid(), name, folder: projectFolder.trim() || 'Unfiled',
-      text: sensitive ? '' : text, type, fg, bg, size, ec, logo, logoSize,
-      templateId: template?.id || null, fields, at: Date.now(),
-    });
+    const name = projectName.trim() || (sensitive ? 'Untitled code' : text.slice(0, 42)) || 'Untitled code';
+    const project = redactForStorage(
+      {
+        id: uid(), name, folder: projectFolder.trim() || 'Unfiled',
+        text: sensitive ? '' : text, type, fg, bg, size, ec, logo, logoSize,
+        templateId: template?.id || null, fields, at: Date.now(),
+      },
+      collectSensitiveValues({ text, fields, batch }),
+    );
     setProjects((current) => [project, ...current].slice(0, 200));
     setProjectName('');
     notify(sensitive ? 'Project saved without the Wi-Fi password' : 'Project saved on this device');
@@ -783,11 +816,15 @@ function App() {
     notify(`Loaded "${project.name}"`);
   };
   const exportBackup = () => {
+    const redacted = redactForStorage(
+      { projects, favorites: favorite, history },
+      collectSensitiveValues({ text, fields, batch }),
+    );
     const backup = {
       app: 'QRix Minter', version: 1, exportedAt: new Date().toISOString(),
-      projects: projects.map(redactForStorage),
-      favorites: favorite.filter((entry) => !containsSensitive(entry)),
-      history: history.filter((entry) => !containsSensitive(entry)),
+      projects: redacted.projects,
+      favorites: redacted.favorites.filter((entry) => entry.text !== ''),
+      history: redacted.history.filter((entry) => entry.text !== ''),
     };
     downloadBlob(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }), 'qrix-backup.json');
     notify('Backup downloaded. Wi-Fi passwords are never included.');
@@ -799,13 +836,14 @@ function App() {
         notify('That file is not a QRix backup');
         return;
       }
-      const imported = parsed.projects.map(redactForStorage).filter((project) => project && project.id);
+      const redacted = redactForStorage(parsed, collectSensitiveValues({ text, fields, batch }));
+      const imported = redacted.projects.filter((project) => project && project.id);
       setProjects((current) => {
         const known = new Set(current.map((project) => project.id));
         return [...imported.filter((project) => !known.has(project.id)), ...current].slice(0, 200);
       });
-      if (Array.isArray(parsed.favorites)) {
-        setFavorite((current) => [...parsed.favorites.filter((entry) => !containsSensitive(entry)), ...current].slice(0, 100));
+      if (Array.isArray(redacted.favorites)) {
+        setFavorite((current) => [...redacted.favorites.filter((entry) => entry && entry.text !== ''), ...current].slice(0, 100));
       }
       notify(`Imported ${imported.length} projects`);
     } catch {
@@ -829,6 +867,9 @@ function App() {
     setProjects([]);
     setScanResults([]);
     setBatchResults([]);
+    setBatch('');
+    setProjectName('');
+    setProjectFolder('');
     setLogo(null);
     setFields({});
     setTemplate(null);
@@ -866,8 +907,8 @@ function App() {
   }, []);
 
   const addScan = useCallback((value, scanType = 'qr', format = 'QR') => {
-    const raw = String(value ?? '').trim();
-    if (!raw) return false;
+    const raw = String(value ?? '');
+    if (raw === '') return false;
     const key = `${scanType}:${raw}`;
     const now = Date.now();
     const seen = lastSeenRef.current;

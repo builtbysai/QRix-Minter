@@ -72,7 +72,7 @@ export function buildTemplate(id, fields = {}) {
       return { payload: url.href, errors };
     }
     case 'wifi': {
-      const network = clean(fields.Network);
+      const network = String(fields.Network ?? '');
       const security = WIFI_SECURITY.includes(fields.Security) ? fields.Security : 'WPA';
       const password = String(fields.Password ?? '');
       if (!network) return { payload: '', errors: [] };
@@ -181,12 +181,19 @@ export function buildTemplate(id, fields = {}) {
       const latRaw = clean(fields.Latitude);
       const lngRaw = clean(fields.Longitude);
       if (!latRaw && !lngRaw) return { payload: '', errors: [] };
-      const lat = Number(latRaw);
-      const lng = Number(lngRaw);
-      if (!Number.isFinite(lat) || lat < -90 || lat > 90) errors.push('Latitude must be between -90 and 90.');
-      if (!Number.isFinite(lng) || lng < -180 || lng > 180) errors.push('Longitude must be between -180 and 180.');
+      // Both coordinates are required: a blank field is never converted
+      // to 0, and only plain decimal notation is accepted.
+      const decimal = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+      if (!latRaw) errors.push('Latitude is required. Add both latitude and longitude.');
+      else if (!decimal.test(latRaw) || !Number.isFinite(Number(latRaw)) || Number(latRaw) < -90 || Number(latRaw) > 90) {
+        errors.push('Latitude must be a number between -90 and 90.');
+      }
+      if (!lngRaw) errors.push('Longitude is required. Add both latitude and longitude.');
+      else if (!decimal.test(lngRaw) || !Number.isFinite(Number(lngRaw)) || Number(lngRaw) < -180 || Number(lngRaw) > 180) {
+        errors.push('Longitude must be a number between -180 and 180.');
+      }
       if (errors.length) return { payload: '', errors };
-      return { payload: `geo:${lat},${lng}`, errors };
+      return { payload: `geo:${Number(latRaw)},${Number(lngRaw)}`, errors };
     }
     default:
       return { payload: '', errors: [] };
@@ -210,7 +217,10 @@ export function ean13CheckDigit(twelveDigits) {
 // Returns { valid, normalized, message }. normalized is the full digit string
 // a scanner will report, including the check digit.
 export function validateBarcode(type, rawValue) {
-  const value = clean(rawValue);
+  // Exact whitespace is payload data for QR and Code 128. Only the digit
+  // symbologies (UPC/EAN) validate against a separately normalized value.
+  const exact = String(rawValue ?? '');
+  const value = type === 'upc' || type === 'ean13' ? clean(rawValue) : exact;
   if (type === 'upc') {
     if (!/^\d+$/.test(value)) return { valid: false, normalized: value, message: 'UPC-A uses digits only.' };
     if (value.length === 11) {
@@ -308,29 +318,161 @@ export function assessContrast(fg, bg) {
 }
 
 // --- Sensitive payloads ---------------------------------------------------
+//
+// A Wi-Fi payload is a credential. It must never reach persistent local
+// state (draft, history, favorites, projects) or a backup export, no matter
+// which content-bearing input carried it: the single-code text, a template
+// password field, a pasted/imported batch list or CSV (quoted, multiline, or
+// plain), or metadata derived from it (a project name/folder/label the user
+// typed or that defaulted from the payload). Redaction is therefore deep:
+// collect every secret in the entry first, then scrub the whole WIFI
+// payload and every occurrence of each secret from every string and key.
 
-export const isSensitivePayload = (value) => /^WIFI:/i.test(clean(value));
+export const isSensitivePayload = (value) => /WIFI:/i.test(String(value ?? ''));
 
-// Strip anything that must never be written to local storage: Wi-Fi payloads
-// and template passwords. Used for drafts, history, favorites, projects, and
-// backups.
-export function redactForStorage(entry) {
-  if (!entry || typeof entry !== 'object') return entry;
-  const copy = { ...entry };
-  if (typeof copy.text === 'string' && isSensitivePayload(copy.text)) copy.text = '';
-  if (copy.fields && typeof copy.fields === 'object') {
-    copy.fields = { ...copy.fields };
-    if ('Password' in copy.fields) copy.fields.Password = '';
+const PASSWORD_KEY = /password/i;
+const NEUTRAL_NAME = 'Untitled code';
+const NEUTRAL_FOLDER = 'Unfiled';
+
+// Remove each WIFI:...;; segment (to its unescaped terminator, crossing
+// newlines inside quoted CSV fields). A segment with no terminator, such as
+// a name truncated from a payload, is removed to the end of its line.
+function scrubWifiSegments(value) {
+  let out = '';
+  let rest = value;
+  for (;;) {
+    const match = /WIFI:/i.exec(rest);
+    if (!match) return out + rest;
+    out += rest.slice(0, match.index);
+    const tail = rest.slice(match.index);
+    let end = -1;
+    for (let i = 5; i < tail.length; i += 1) {
+      if (tail[i] === '\\') {
+        i += 1; // escaped character, never a delimiter
+      } else if (tail[i] === ';' && tail[i + 1] === ';') {
+        end = i + 2;
+        break;
+      }
+    }
+    if (end === -1) {
+      const newline = tail.indexOf('\n');
+      end = newline === -1 ? tail.length : newline;
+    }
+    rest = tail.slice(end);
   }
-  return copy;
 }
 
-export const containsSensitive = (entry) =>
-  Boolean(
-    entry &&
-      ((typeof entry.text === 'string' && isSensitivePayload(entry.text)) ||
-        (entry.fields && entry.fields.Password)),
-  );
+const unescapeWifi = (value) => value.replace(/\\(.)/g, '$1');
+
+// Every clear secret an entry carries: password fields at any depth and the
+// P: value of every WIFI payload in any string, in raw and unescaped form.
+export function collectSensitiveValues(entry) {
+  const secrets = new Set();
+  const add = (value) => {
+    if (typeof value !== 'string' || value === '') return;
+    secrets.add(value);
+    secrets.add(unescapeWifi(value));
+    secrets.add(escapeWifi(value));
+  };
+  const walk = (value, key) => {
+    if (typeof value === 'string') {
+      if (key && PASSWORD_KEY.test(key)) add(value);
+      // P: values only count inside a WIFI segment, so ordinary text that
+      // happens to contain ";P:" is preserved untouched.
+      for (const wifi of value.matchAll(/WIFI:/gi)) {
+        const tail = value.slice(wifi.index);
+        let end = tail.length;
+        for (let i = 5; i < tail.length; i += 1) {
+          if (tail[i] === '\\') i += 1;
+          else if (tail[i] === ';' && tail[i + 1] === ';') { end = i + 2; break; }
+          else if (tail[i] === '\n' && !tail.slice(i).includes(';;')) { end = i; break; }
+        }
+        const password = /[;:]P:((?:\\.|[^;])*)/i.exec(tail.slice(0, end));
+        if (password) add(password[1]);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item) => walk(item, key));
+      return;
+    }
+    if (value && typeof value === 'object') {
+      for (const [childKey, child] of Object.entries(value)) walk(child, childKey);
+    }
+  };
+  walk(entry, '');
+  return [...secrets].filter(Boolean);
+}
+
+function scrubString(value, secrets) {
+  let out = scrubWifiSegments(value);
+  for (const secret of secrets) {
+    if (secret.length >= 4) {
+      out = out.split(secret).join('');
+    } else if (out.trim() === secret) {
+      // Very short secrets only scrub a whole-value match, so a password
+      // like "x" cannot erase that letter from unrelated saved work.
+      out = '';
+    }
+  }
+  return out;
+}
+
+// Strip anything that must never be written to local storage or a backup.
+// Nonsensitive content is preserved exactly, including whitespace; metadata
+// left empty by scrubbing falls back to a neutral default.
+export function redactForStorage(entry, knownSecrets = []) {
+  // knownSecrets covers a secret the entry itself no longer carries, such
+  // as a project name typed to match the current Wi-Fi password after the
+  // payload text was cleared, or a legacy label in a different store.
+  const secrets = [...new Set([
+    ...collectSensitiveValues(entry),
+    ...knownSecrets.flatMap((secret) => [secret, unescapeWifi(String(secret)), escapeWifi(String(secret))]),
+  ])].filter(Boolean);
+  const walk = (value, key) => {
+    if (typeof value === 'string') {
+      if (key && PASSWORD_KEY.test(key)) return '';
+      const scrubbed = scrubString(value, secrets);
+      if (scrubbed.trim() === '' && value.trim() !== '') {
+        if (/^(name|title|label)$/i.test(key || '')) return NEUTRAL_NAME;
+        if (/^folder$/i.test(key || '')) return NEUTRAL_FOLDER;
+      }
+      if (/^(name|title)$/i.test(key || '') && scrubbed.trim() === '') return NEUTRAL_NAME;
+      if (/^folder$/i.test(key || '') && scrubbed.trim() === '') return NEUTRAL_FOLDER;
+      return scrubbed;
+    }
+    if (Array.isArray(value)) return value.map((item) => walk(item, key));
+    if (value && typeof value === 'object') {
+      const copy = {};
+      for (const [childKey, child] of Object.entries(value)) {
+        copy[scrubString(childKey, secrets)] = walk(child, childKey);
+      }
+      return copy;
+    }
+    return value;
+  };
+  return walk(entry, '');
+}
+
+export function containsSensitive(entry) {
+  let found = false;
+  const walk = (value, key) => {
+    if (found) return;
+    if (typeof value === 'string') {
+      if ((key && PASSWORD_KEY.test(key) && value !== '') || isSensitivePayload(value)) found = true;
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item) => walk(item, key));
+      return;
+    }
+    if (value && typeof value === 'object') {
+      for (const [childKey, child] of Object.entries(value)) walk(child, childKey);
+    }
+  };
+  walk(entry, '');
+  return found;
+}
 
 // --- CSV ------------------------------------------------------------------
 
@@ -342,11 +484,11 @@ export function parseCsv(text) {
   let row = [];
   let field = '';
   let inQuotes = false;
-  let fieldQuoted = false;
   const pushField = () => {
-    row.push(fieldQuoted ? field : field.trim());
+    // Exact whitespace is payload data, quoted or not. Header matching
+    // normalizes separately; field values are never trimmed here.
+    row.push(field);
     field = '';
-    fieldQuoted = false;
   };
   const pushRow = () => {
     pushField();
@@ -368,7 +510,6 @@ export function parseCsv(text) {
       }
     } else if (char === '"' && field === '') {
       inQuotes = true;
-      fieldQuoted = true;
     } else if (char === ',') {
       pushField();
     } else if (char === '\n') {
@@ -381,7 +522,7 @@ export function parseCsv(text) {
     }
   }
   if (field !== '' || row.length) pushRow();
-  return rows.filter((cells) => cells.some((cell) => String(cell).trim() !== ''));
+  return rows.filter((cells) => cells.some((cell) => cell !== ''));
 }
 
 const PAYLOAD_HEADERS = ['payload', 'value', 'code', 'url', 'text', 'content', 'data', 'sku', 'id'];
@@ -411,8 +552,8 @@ export function parseBatchInput(text, { payloadColumn = null } = {}) {
   const dataRows = hasHeader ? rows.slice(1) : rows;
   const all = dataRows
     .map((cells) => ({
-      payload: clean(cells[chosenColumn] ?? ''),
-      label: labelIndex !== -1 ? clean(cells[labelIndex] ?? '') : '',
+      payload: cells[chosenColumn] ?? '',
+      label: labelIndex !== -1 ? (cells[labelIndex] ?? '') : '',
     }))
     .filter((item) => item.payload !== '');
   const items = all.slice(0, BATCH_LIMIT);
@@ -454,6 +595,11 @@ export function shortHash(value) {
 // Deterministic, collision-resistant batch filenames:
 // 001-label-or-payload-slug-a1b2c3.png
 export function batchFilename(item, index, extension = 'png') {
+  // A filename is metadata: a Wi-Fi payload or a label carrying its secret
+  // must never slugify into one.
+  if (isSensitivePayload(item.payload) || isSensitivePayload(item.label)) {
+    return `${String(index + 1).padStart(3, '0')}-wifi-code-${shortHash(item.payload)}.${extension}`;
+  }
   const base = clean(item.label || item.payload)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -474,6 +620,7 @@ const REDIRECT_HOSTS = new Set([
 // Classify a scanned payload without opening anything. Redirect-dependent
 // codes are flagged so the user sees the true destination host first.
 export function inspectPayload(rawValue) {
+  const exact = String(rawValue ?? '');
   const value = clean(rawValue);
   if (/^WIFI:/i.test(value)) {
     const ssid = /S:((?:\\.|[^;])*)/i.exec(value)?.[1]?.replace(/\\(.)/g, '$1') || '';
@@ -529,13 +676,13 @@ export function inspectPayload(rawValue) {
     return {
       kind: 'uri',
       label: `${url.protocol.replace(':', '').toUpperCase()} link`,
-      summary: value,
+      summary: exact,
       warning: 'This code uses an app-specific link scheme. QRix will not open it for you.',
       openUrl: null,
       redirectDependent: false,
     };
   }
-  return { kind: 'text', label: 'Text', summary: value, warning: '', openUrl: null, redirectDependent: false };
+  return { kind: 'text', label: 'Text', summary: exact, warning: '', openUrl: null, redirectDependent: false };
 }
 
 // --- Label sheets ---------------------------------------------------------

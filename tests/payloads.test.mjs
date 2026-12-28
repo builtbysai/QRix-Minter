@@ -170,3 +170,134 @@ test('svg export embeds the logo and pdf/eps are vector documents', () => {
   assert.ok(eps.startsWith('%!PS-Adobe-3.0 EPSF-3.0'));
   assert.ok(eps.includes('rectfill'));
 });
+
+const SECRET = 'QA_SYNTHETIC';
+const WIFI_PAYLOAD = `WIFI:T:WPA;S:TEST;P:${SECRET};;`;
+
+test('batch draft redaction removes wifi rows and keeps nonsensitive rows', () => {
+  const draft = {
+    text: 'SKU-KEEP',
+    batch: `SKU-KEEP\n${WIFI_PAYLOAD}\nSKU-AFTER`,
+    fields: {},
+  };
+  const redacted = redactForStorage(draft);
+  assert.ok(!JSON.stringify(redacted).includes(SECRET));
+  assert.ok(!JSON.stringify(redacted).includes('WIFI:'));
+  assert.ok(redacted.batch.includes('SKU-KEEP'));
+  assert.ok(redacted.batch.includes('SKU-AFTER'));
+  assert.equal(redacted.text, 'SKU-KEEP');
+});
+
+test('quoted and multiline csv batch secrets are redacted, labels included', () => {
+  const batch = [
+    'label,payload',
+    `"${SECRET}","${WIFI_PAYLOAD}"`,
+    `"multi\nline","WIFI:T:WPA;S:X;P:${SECRET}\ncontinued;;"`,
+    'Front door,SKU-002',
+  ].join('\n');
+  const redacted = redactForStorage({ batch });
+  assert.ok(!JSON.stringify(redacted).includes(SECRET));
+  assert.ok(!JSON.stringify(redacted).includes('continued'));
+  assert.ok(!JSON.stringify(redacted).includes('WIFI:'));
+  assert.ok(redacted.batch.includes('Front door,SKU-002'));
+});
+
+test('project name and folder never carry the secret, explicit or derived', () => {
+  const derived = redactForStorage({
+    id: '1', name: WIFI_PAYLOAD.slice(0, 42), folder: 'Unfiled', text: '', fields: {},
+  });
+  assert.equal(derived.name, 'Untitled code');
+  const explicit = redactForStorage({
+    id: '2', name: SECRET, folder: SECRET, text: WIFI_PAYLOAD,
+    fields: { Network: 'TEST', Password: SECRET },
+  });
+  assert.equal(explicit.name, 'Untitled code');
+  assert.equal(explicit.folder, 'Unfiled');
+  assert.equal(explicit.text, '');
+  assert.equal(explicit.fields.Password, '');
+  assert.ok(!JSON.stringify(explicit).includes(SECRET));
+  const kept = redactForStorage({ id: '3', name: 'Front door', folder: 'Home', text: 'SKU-001', fields: {} });
+  assert.deepEqual(kept, { id: '3', name: 'Front door', folder: 'Home', text: 'SKU-001', fields: {} });
+});
+
+test('whole backup shape contains no clear secret anywhere', () => {
+  const backup = {
+    app: 'QRix Minter',
+    projects: [
+      { id: 'a', name: WIFI_PAYLOAD, folder: SECRET, text: WIFI_PAYLOAD, fields: { Password: SECRET } },
+      { id: 'b', name: 'Keep me', folder: 'Home', text: 'SKU-KEEP', fields: {} },
+    ],
+    favorites: [{ id: 'c', text: WIFI_PAYLOAD, type: 'qr' }],
+    history: [{ id: 'd', text: 'SKU-HIST', type: 'qr', label: SECRET }],
+    draft: { batch: WIFI_PAYLOAD, text: WIFI_PAYLOAD },
+  };
+  const redacted = redactForStorage(backup);
+  const serialized = JSON.stringify(redacted);
+  assert.ok(!serialized.includes(SECRET), serialized);
+  assert.ok(!serialized.includes('WIFI:'), serialized);
+  assert.equal(redacted.projects[1].name, 'Keep me');
+  assert.equal(redacted.history[0].text, 'SKU-HIST');
+  assert.equal(containsSensitive(backup), true);
+  assert.equal(containsSensitive(redacted), false);
+});
+
+test('escaped wifi password forms are scrubbed from metadata', () => {
+  const entry = {
+    name: 'synthetic\\;secret\\\\pw',
+    text: 'WIFI:T:WPA;S:Home;P:synthetic\\;secret\\\\pw;;',
+    fields: { Password: 'synthetic;secret\\pw' },
+  };
+  const redacted = redactForStorage(entry);
+  assert.ok(!JSON.stringify(redacted).includes('synthetic'));
+  assert.equal(redacted.name, 'Untitled code');
+});
+
+test('batch filename never slugifies a wifi secret', () => {
+  const name = batchFilename({ payload: WIFI_PAYLOAD, label: SECRET }, 0);
+  assert.match(name, /^001-wifi-code-[0-9a-f]{6}\.png$/);
+  assert.ok(!name.toLowerCase().includes('qa_synthetic'));
+  assert.ok(!name.toLowerCase().includes('qa-synthetic'));
+});
+
+test('exact whitespace survives batch, csv, barcode validation, and scan inspection', () => {
+  assert.deepEqual(parseBatchInput('  x  \nSKU-002').items[0], { payload: '  x  ', label: '' });
+  assert.deepEqual(parseCsv('label,payload\n  A  ,  x  '), [['label', 'payload'], ['  A  ', '  x  ']]);
+  assert.equal(parseBatchInput('label,payload\n  A  ,  x  ').items[0].payload, '  x  ');
+  assert.equal(validateBarcode('qr', '  x  ').normalized, '  x  ');
+  assert.equal(validateBarcode('code128', '  x  ').valid, true);
+  assert.equal(validateBarcode('code128', '  x  ').normalized, '  x  ');
+  assert.equal(validateBarcode('qr', '   ').valid, true);
+  assert.equal(validateBarcode('qr', '').valid, false);
+  assert.equal(inspectPayload('  x  ').summary, '  x  ');
+  // Digit symbologies still validate against a normalized representation.
+  assert.equal(validateBarcode('upc', ' 03600029145 ').normalized, '036000291452');
+});
+
+test('geo requires both coordinates and rejects malformed values', () => {
+  const blankLat = buildTemplate('geo', { Latitude: '', Longitude: '40' });
+  assert.equal(blankLat.payload, '');
+  assert.match(blankLat.errors.join(' '), /Latitude is required/);
+  const blankLng = buildTemplate('geo', { Latitude: '40', Longitude: ' ' });
+  assert.equal(blankLng.payload, '');
+  assert.match(blankLng.errors.join(' '), /Longitude is required/);
+  for (const bad of ['abc', '12abc', 'NaN', 'Infinity', '0x10', '91', '-90.1']) {
+    const result = buildTemplate('geo', { Latitude: bad, Longitude: '0' });
+    assert.equal(result.payload, '', bad);
+    assert.match(result.errors.join(' '), /Latitude/);
+  }
+  assert.match(buildTemplate('geo', { Latitude: '0', Longitude: '181' }).errors.join(' '), /Longitude/);
+  assert.equal(buildTemplate('geo', { Latitude: '0', Longitude: '40' }).payload, 'geo:0,40');
+  assert.deepEqual(buildTemplate('geo', { Latitude: '', Longitude: '' }), { payload: '', errors: [] });
+});
+
+test('known secrets scrub metadata in entries that no longer carry the payload', () => {
+  const project = redactForStorage(
+    { id: 'x', name: SECRET, folder: SECRET, text: '', fields: {} },
+    [SECRET],
+  );
+  assert.equal(project.name, 'Untitled code');
+  assert.equal(project.folder, 'Unfiled');
+  const favorites = redactForStorage([{ id: 'f', text: 'SKU-FAV', label: SECRET }], [SECRET]);
+  assert.ok(!JSON.stringify(favorites).includes(SECRET));
+  assert.equal(favorites[0].text, 'SKU-FAV');
+});
